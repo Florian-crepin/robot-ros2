@@ -68,7 +68,32 @@ int Right_first_index_reached = 0;
 #define tau 290
 #define Ti (0.1*tau)
 #define Ki (Te/Ti)
-#define Kp 0.003
+#define Kp 0.01     // était 0.003 : roues trop lentes (~2 s). Si elles vibrent / oscillent, redescendre (0.006)
+
+// Duty PWM : 0..199, 100 = moteur au repos -> la correction (P + I) va de -100 à +99
+#define DUTY_REPOS 100
+#define DUTY_MIN   0
+#define DUTY_MAX   199
+#define UI_MAX     100.0f   // anti-windup : l'intégrale ne dépasse pas ce que le moteur peut faire
+
+// Correcteur PI d'une roue avec saturation + anti-windup, renvoie le duty à appliquer
+static int pi_roue(int consigne, int vitesse, float *ui)
+{
+	if (vitesse >  3000) vitesse =  3000;
+	if (vitesse < -3000) vitesse = -3000;
+
+	int   err = consigne - vitesse;
+	float up  = Kp*(float)err;
+
+	*ui += Kp*Ki*(float)err;
+	if (*ui >  UI_MAX) *ui =  UI_MAX;
+	if (*ui < -UI_MAX) *ui = -UI_MAX;
+
+	int duty = (int)(up + *ui) + DUTY_REPOS;
+	if (duty > DUTY_MAX) duty = DUTY_MAX;
+	if (duty < DUTY_MIN) duty = DUTY_MIN;
+	return duty;
+}
 
 // Détection d'obstacles (définies avant task_Decision qui les utilise)
 static bool is_back_close(int distance){
@@ -85,6 +110,9 @@ static bool is_right_close(int distance){
 
 static void task_Decision( void *pvParameters )
 {
+	// période fixe de 5 ms (vTaskDelayUntil), quel que soit le temps de calcul
+	TickType_t xLastWakeTime = xTaskGetTickCount();
+
 	for (;;)
 	{
 
@@ -228,33 +256,37 @@ static void task_Decision( void *pvParameters )
 			}
 			case MODE_TRACKING:
 			{
-				// Correcteur PD sur la position horizontale du barycentre :
+				// Suivi de ligne rouge par le barycentre (correcteur PD) + marche avant.
 				// erreur = cam_x - centre de l'image (320 px de large -> centre = 160).
-				// erreur > 0 : objet à droite -> tourne à droite (G avant, D arrière)
-				// erreur < 0 : objet à gauche -> tourne à gauche
-				//
-				// cam_x n'est rafraîchi qu'à chaque image caméra (pas toutes les 5 ms) et
-				// arrive avec du retard ; les roues mettent aussi du temps à suivre la consigne.
-				// Avec un P seul, le robot arrive au centre encore lancé et dépasse.
-				// Le terme D (variation de l'erreur entre 2 images) freine la rotation
-				// quand l'objet revient vite vers le centre : on anticipe le retard.
-				const int CENTRE_IMAGE    = 320 / 2;
-				const int ZONE_MORTE      = 10;                     // px : objet considéré centré
-				const int VITESSE_ROT_MAX = VITESSE_NOMINALE / 2;   // consigne max de rotation
-				const int VITESSE_ROT_MIN = 60;    // en dessous les roues ne décollent pas (à régler)
+				// erreur > 0 : ligne à droite -> tourne à droite (roue G plus rapide)
+				// erreur < 0 : ligne à gauche -> tourne à gauche (roue D plus rapide)
+				//   consigneG = avance + rotation
+				//   consigneD = avance - rotation
+				// Le robot ralentit dans les virages (erreur grande) pour ne pas sortir de la ligne.
+				// Le terme D (variation de l'erreur entre 2 images) freine la rotation quand
+				// la ligne revient vite vers le centre : compense le retard caméra.
+				// Ligne perdue : arrêt de l'avance et rotation lente du côté où elle a été vue
+				// en dernier, pour la retrouver.
+				const int CENTRE_IMAGE      = 320 / 2;
+				const int ZONE_MORTE        = 5;                       // px : ligne considérée centrée
+				const int VITESSE_AVANCE    = VITESSE_NOMINALE / 2;    // avance en ligne droite (à régler)
+				const int VITESSE_AVANCE_MIN = VITESSE_NOMINALE / 10;  // avance minimale dans un virage serré
+				const int VITESSE_ROT_MAX   = VITESSE_NOMINALE / 2;    // consigne max de rotation
+				const int VITESSE_RECHERCHE = VITESSE_NOMINALE / 5;    // rotation quand la ligne est perdue
 				const int KP_NUM = 3, KP_DEN = 4;  // KP = 0.75 : 160 px -> 120 (baisser pour tourner moins vite)
 				const int KD = 4;                  // à régler : plus grand = freine plus tôt
 
 				static int erreur_prec = 0;   // erreur de l'image précédente
 				static int derivee     = 0;   // variation de l'erreur entre 2 images (px/image)
 				static int x_prec      = -1;
+				static int dernier_cote = 0;  // +1 : ligne vue à droite en dernier, -1 : à gauche
 
 				int x = cam_x;   // copie locale (modifiée par la tâche micro-ROS)
 
 				if (x < 0) {
-					// aucun objet rouge détecté : on s'arrête
-					consigneG = 0;
-					consigneD = 0;
+					// ligne perdue : on tourne sur place du côté où on l'a vue en dernier
+					consigneG =  dernier_cote * VITESSE_RECHERCHE;
+					consigneD = -dernier_cote * VITESSE_RECHERCHE;
 					derivee = 0;
 					x_prec = -1;
 				}
@@ -267,26 +299,26 @@ static void task_Decision( void *pvParameters )
 						erreur_prec = erreur;
 						x_prec = x;
 					}
+					if (erreur > ZONE_MORTE)  dernier_cote =  1;
+					if (erreur < -ZONE_MORTE) dernier_cote = -1;
 
-					int rotation;
-					if (erreur > -ZONE_MORTE && erreur < ZONE_MORTE) {
-						rotation = 0;
-					}
-					else {
+					int rotation = 0;
+					if (erreur <= -ZONE_MORTE || erreur >= ZONE_MORTE) {
 						rotation = (erreur * KP_NUM) / KP_DEN + KD * derivee;
 
 						// le D peut freiner jusqu'à l'arrêt, mais pas faire tourner dans l'autre sens
 						if ((erreur > 0 && rotation < 0) || (erreur < 0 && rotation > 0)) rotation = 0;
-
-						// vitesse minimale pour vaincre les frottements (sinon mou près du centre)
-						if (rotation > 0 && rotation <  VITESSE_ROT_MIN) rotation =  VITESSE_ROT_MIN;
-						if (rotation < 0 && rotation > -VITESSE_ROT_MIN) rotation = -VITESSE_ROT_MIN;
 					}
 					if (rotation >  VITESSE_ROT_MAX) rotation =  VITESSE_ROT_MAX;
 					if (rotation < -VITESSE_ROT_MAX) rotation = -VITESSE_ROT_MAX;
 
-					consigneG =  rotation;
-					consigneD = -rotation;
+					// avance : max quand la ligne est centrée, réduite quand elle est au bord
+					int abs_err = (erreur < 0) ? -erreur : erreur;
+					int avance  = VITESSE_AVANCE - ((VITESSE_AVANCE - VITESSE_AVANCE_MIN) * abs_err) / CENTRE_IMAGE;
+					if (avance < VITESSE_AVANCE_MIN) avance = VITESSE_AVANCE_MIN;
+
+					consigneG = avance + rotation;
+					consigneD = avance - rotation;
 				}
 				break;
 			}
@@ -302,16 +334,13 @@ static void task_Decision( void *pvParameters )
 
 
 		HAL_GPIO_WritePin(GPIOB, GPIO_PIN_4, 0);
-		vTaskDelay(5);
+		vTaskDelayUntil(&xLastWakeTime, pdMS_TO_TICKS(Te));
 	}
 }
 
 
 static void task_MG( void *pvParameters )
 {
-	int speedL=0;
-	int errL;
-	float upL;
 	static float uiL=0.0;
 
 	for (;;)
@@ -320,22 +349,13 @@ static void task_MG( void *pvParameters )
 		int speed_target;
 		xQueueReceive(qhG, &speed_target, portMAX_DELAY);
 
-		speedL = quadEncoder_GetSpeedL();
-		if (speedL>3000){speedL=3000;}
-		if (speedL<-3000){speedL=-3000;}
-		errL = speed_target-speedL;
-		upL = Kp*(float)errL;
-		uiL = uiL+Kp*Ki*(float)errL;
-		motorLeft_SetDuty(upL+uiL+100);
+		motorLeft_SetDuty(pi_roue(speed_target, quadEncoder_GetSpeedL(), &uiL));
 		xSemaphoreGive( xSemaphore );
 	}
 }
 
 static void task_MD( void *pvParameters )
 {
-	int speedR=0;
-	int errR;
-	float upR;
 	static float uiR=0.0;
 
 	for (;;)
@@ -344,13 +364,7 @@ static void task_MD( void *pvParameters )
 		int speed_target;
 		xQueueReceive(qhD, &speed_target, portMAX_DELAY);
 
-		speedR = quadEncoder_GetSpeedR();
-		if (speedR>3000){speedR=3000;}
-		if (speedR<-3000){speedR=-3000;}
-		errR = speed_target-speedR;
-		upR = Kp*(float)errR;
-		uiR = uiR+Kp*Ki*(float)errR;
-		motorRight_SetDuty(upR+uiR+100);
+		motorRight_SetDuty(pi_roue(speed_target, quadEncoder_GetSpeedR(), &uiR));
 		xSemaphoreGive( xSemaphore );
 	}
 }
@@ -581,20 +595,31 @@ void microros_task(void *argument)
   command_move_msg.data.size = 0;
   command_move_msg.data.capacity = ARRAY_LEN;
 
+  // Latence : l'UART1 vers l'agent est à 115200 bauds (~11 octets/ms). Publier les 3 capteurs
+  // à chaque tour occupait l'UART et la tâche plusieurs ms -> la position caméra était lue en retard.
+  // Les capteurs ne servent qu'à l'affichage IHM : publiés toutes les ~100 ms seulement,
+  // et la réception (spin_some) est faite le plus souvent possible.
+  const TickType_t PERIODE_PUB_CAPTEURS = pdMS_TO_TICKS(100);
+  TickType_t derniere_pub = xTaskGetTickCount();
+
   for(;;)
   {
-	  vl53_msg.data = mes_vl53;
-	  ir0_msg.data  = ir_dist[0];
-	  ir1_msg.data  = ir_dist[1];
-
-	  if (rcl_publish(&pub_vl53, &vl53_msg, NULL) != RCL_RET_OK ||
-	      rcl_publish(&pub_ir0,  &ir0_msg,  NULL) != RCL_RET_OK ||
-	      rcl_publish(&pub_ir1,  &ir1_msg,  NULL) != RCL_RET_OK)
+	  if ((xTaskGetTickCount() - derniere_pub) >= PERIODE_PUB_CAPTEURS)
 	  {
-		  printf("Error publishing (line %d)\n\r", __LINE__);
+		  derniere_pub = xTaskGetTickCount();
+		  vl53_msg.data = mes_vl53;
+		  ir0_msg.data  = ir_dist[0];
+		  ir1_msg.data  = ir_dist[1];
+
+		  if (rcl_publish(&pub_vl53, &vl53_msg, NULL) != RCL_RET_OK ||
+		      rcl_publish(&pub_ir0,  &ir0_msg,  NULL) != RCL_RET_OK ||
+		      rcl_publish(&pub_ir1,  &ir1_msg,  NULL) != RCL_RET_OK)
+		  {
+			  printf("Error publishing (line %d)\n\r", __LINE__);
+		  }
 	  }
-    rclc_executor_spin_some(&executor, RCL_MS_TO_NS(10));
-    osDelay(10);
+    rclc_executor_spin_some(&executor, RCL_MS_TO_NS(1));
+    osDelay(1);
   }
 }
 //=========================================================================

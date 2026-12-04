@@ -34,6 +34,11 @@ void Sharpen(Mat);
 // Les images restent visibles sur l'IHM du PC dans les deux cas.
 #define AFFICHAGE_LOCAL 0
 
+// Image envoyée à l'IHM : 1 image sur IMAGE_IHM_1_SUR (~230 Ko chacune en brut).
+// La position du barycentre, elle, est publiée à CHAQUE image (tracking).
+// 1 = toutes les images, 2 = une sur deux, ...
+#define IMAGE_IHM_1_SUR 2
+
 Point objectPos = Point(-1, -1);
 
 // Mode courant, modifié par le callback de camera/display_mode
@@ -153,14 +158,19 @@ int DisplayVideo()
         SendBarycentre(objectPos);
         //Sharpen(frame);
 
-        // Publication du flux choisi par l'IHM
-        if (display_mode == CAM_CLASSIQUE)
+        // Publication du flux choisi par l'IHM (1 image sur IMAGE_IHM_1_SUR)
+        static int compteur_image = 0;
+        if (++compteur_image >= IMAGE_IHM_1_SUR)
         {
-            SendImage(pub_src, frame_src);
-        }
-        else
-        {
-            SendImage(pub_bary, frame);
+            compteur_image = 0;
+            if (display_mode == CAM_CLASSIQUE)
+            {
+                SendImage(pub_src, frame_src);
+            }
+            else
+            {
+                SendImage(pub_bary, frame);
+            }
         }
 
 #if AFFICHAGE_LOCAL
