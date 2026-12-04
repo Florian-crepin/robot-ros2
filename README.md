@@ -17,10 +17,13 @@ Un seul dépôt pour les trois cibles. Chaque machine clone le dépôt et ne com
 | `/camera/src_frame` | `sensor_msgs/Image` | tsi → IHM | image brute (si mode 0) |
 | `/camera/barycentre_frame` | `sensor_msgs/Image` | tsi → IHM | image + barycentre dessiné (si mode 1) |
 | `/camera/barycentre_position` | `geometry_msgs/Point` | tsi → IHM | (x, y) en pixels, (-1, -1) si rien |
-| `/pyqt_topic_mode` | `std_msgs/Int32` | IHM → STM32 | 1 manuel, 2 aléatoire, 3 tracking |
+| `/camera/barycentre_position` | `geometry_msgs/Point` | tsi → STM32 | utilisé par le mode tracking |
+| `/command/mode` | `std_msgs/Int32` | IHM → STM32 | 1 manuel, 2 aléatoire, 3 tracking |
 | `/command/move` | `std_msgs/String` | IHM → STM32 | `avant`, `arriere`, `gauche`, `droite`, `stop` |
-| `/sensor/dist_back` | `std_msgs/Int32` | STM32 → IHM | VL53L0X en mm |
-| `/sensor/ir0`, `/sensor/ir1` | `std_msgs/Int32` | STM32 → IHM | IR, valeur ADC brute |
+| `/command/speed` | `std_msgs/Int32` | IHM → STM32 | vitesse nominale (curseur, 0 à 1500, 500 par défaut) |
+| `/sensor/dist_back` | `std_msgs/Int32` | STM32 → IHM | VL53L0X en mm (toutes les 100 ms) |
+| `/sensor/ir0`, `/sensor/ir1` | `std_msgs/Int32` | STM32 → IHM | IR, valeur ADC brute (toutes les 100 ms) |
+| `/sensor/vitesse_roues` | `geometry_msgs/Vector3` | STM32 → PC | courbe de vitesse (toutes les 20 ms) : x = consigne gauche, y = vitesse gauche, z = vitesse droite |
 
 Le PC et le Raspberry doivent avoir le même `ROS_DOMAIN_ID`.
 
@@ -42,6 +45,18 @@ et réinitialiser la carte.
 ```bash
 cd host && ./start.sh
 ```
+
+## Courbe de vitesse en boucle fermée
+
+Robot connecté et agent micro-ROS lancé, sur le PC :
+```bash
+python3 host/tools/courbe_vitesse.py 10     # enregistre 10 s
+```
+Pendant l'enregistrement, dans l'IHM : mode manuel, « avant », puis « stop ».
+Le script écrit `courbe_vitesse.csv` et `courbe_vitesse.png` puis affiche la courbe.
+En direct : `ros2 run rqt_plot rqt_plot /sensor/vitesse_roues/x /sensor/vitesse_roues/y /sensor/vitesse_roues/z`.
+
+Pour ne plus publier la courbe (moins de trafic sur l'UART) : `#define COURBE_VITESSE 0` dans `main.c`.
 
 ## Mettre à jour une machine
 

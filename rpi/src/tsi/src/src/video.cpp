@@ -5,10 +5,10 @@
  *      Author: kerhoas
  *
  * Topics ROS2 :
- *   Reçu   camera/display_mode        std_msgs/Int32         0 = caméra classique, 1 = caméra barycentre
- *   Publié camera/src_frame           sensor_msgs/Image      image brute        (si mode 0)
- *   Publié camera/barycentre_frame    sensor_msgs/Image      image + barycentre (si mode 1)
- *   Publié camera/barycentre_position geometry_msgs/Point    (x, y) en pixels, (-1, -1) si rien (toujours)
+ *   Reçu   /camera/display_mode       std_msgs/Int32         0 = caméra classique, 1 = caméra barycentre
+ *   Publié /camera/src_frame          sensor_msgs/Image      image brute        (si mode 0)
+ *   Publié /camera/barycentre_frame   sensor_msgs/Image      image + barycentre (si mode 1)
+ *   Publié /camera/barycentre_position geometry_msgs/Point  (x, y) en pixels, (-1, -1) si rien (toujours)
  */
 
 #include "video.hpp"
@@ -109,10 +109,10 @@ int DisplayVideo()
     auto qos_mode = rclcpp::QoS(rclcpp::KeepLast(1)).reliable().transient_local();
 
     node     = rclcpp::Node::make_shared("RPI_Node");
-    pub_src  = node->create_publisher<sensor_msgs::msg::Image>("camera/src_frame", qos);
-    pub_bary = node->create_publisher<sensor_msgs::msg::Image>("camera/barycentre_frame", qos);
-    pub_pos  = node->create_publisher<geometry_msgs::msg::Point>("camera/barycentre_position", qos);
-    sub_mode = node->create_subscription<std_msgs::msg::Int32>("camera/display_mode", qos_mode, ModeCallback);
+    pub_src  = node->create_publisher<sensor_msgs::msg::Image>("/camera/src_frame", qos);
+    pub_bary = node->create_publisher<sensor_msgs::msg::Image>("/camera/barycentre_frame", qos);
+    pub_pos  = node->create_publisher<geometry_msgs::msg::Point>("/camera/barycentre_position", qos);
+    sub_mode = node->create_subscription<std_msgs::msg::Int32>("/camera/display_mode", qos_mode, ModeCallback);
 
     VideoCapture capture;
     Mat frame, frame_src;

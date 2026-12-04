@@ -6,6 +6,7 @@
 #include "groveLCD.h"
 #include <stdbool.h>
 #include <geometry_msgs/msg/point.h>
+#include <geometry_msgs/msg/vector3.h>
 
 #define ARRAY_LEN 100
 #define SAMPLING_PERIOD_ms 5
@@ -50,11 +51,24 @@ void microros_task(void *argument);
 // (volatile : modifiées par une tâche, lues par une autre)
 volatile uint16_t mes_vl53 = 0;        // VL53L0X en mm         -> publié sur /sensor/dist_back
 volatile int ir_dist[2] = {0, 0};      // capteurs IR, ADC brut -> publiés sur /sensor/ir0 et /sensor/ir1
-volatile int mode = 0;                 // mode reçu de l'IHM sur /pyqt_topic_mode
+volatile int mode = 0;                 // mode reçu de l'IHM sur /command/mode
 volatile int vitesse_nominale = VITESSE_NOMINALE; // vitesse réglée par le curseur IHM sur /command/speed
 volatile int cam_x = -1;               // barycentre de l'objet rouge en pixels (-1 = rien détecté)
 volatile int cam_y = -1;               //   reçu sur /camera/barycentre_position
-char command[] = "";
+char command[ARRAY_LEN] = "";          // ordre reçu sur /command/move (était char command[] = "" :
+                                       // 1 seul octet -> strcpy débordait sur la mémoire voisine)
+
+// Courbe de vitesse en boucle fermée : consigne et vitesses mesurées (unités encodeur / 5 ms)
+// écrites par task_MG / task_MD, publiées par microros_task sur /sensor/vitesse_roues
+#define COURBE_VITESSE        1    // 0 = ne plus publier (moins de trafic sur l'UART)
+#define PERIODE_COURBE_MS     20   // période de publication de la courbe
+volatile int consigne_mesG = 0;
+volatile int vitesse_mesG  = 0;
+volatile int vitesse_mesD  = 0;
+
+// Seuils d'obstacle (communs à tous les modes)
+#define SEUIL_IR_OBSTACLE  2000  // IR avant : valeur ADC brute, plus grand = plus proche
+#define SEUIL_ARRIERE_MM   150   // VL53 arrière : en mm
 // Modes envoyés par les boutons de l'IHM
 #define MODE_AUCUN     0
 #define MODE_MANUEL    1
@@ -171,9 +185,9 @@ static void task_Decision( void *pvParameters )
 				// Avant chaque changement de sens des roues, pause à vitesse 0 pour que
 				// l'asservissement des deux roues reparte de 0 en même temps.
 				// Seuils à ajuster plus tard
-				const int SEUIL_IR      = 2000;  // IR : valeur ADC brute, plus grand = plus proche
+				const int SEUIL_IR      = SEUIL_IR_OBSTACLE;
 				const int SEUIL_BLOQUE  = 2800;  // IR : les 2 au-dessus -> coincé, on recule
-				const int SEUIL_ARRIERE = 150;   // VL53 arrière : en mm
+				const int SEUIL_ARRIERE = SEUIL_ARRIERE_MM;
 				// les moteurs mettent ~2 s à s'arrêter / atteindre leur vitesse
 				const TickType_t DUREE_ROTATION = pdMS_TO_TICKS(2500);
 				const TickType_t DUREE_RECUL    = pdMS_TO_TICKS(2500);
@@ -332,6 +346,25 @@ static void task_Decision( void *pvParameters )
 				break;
 		}
 
+		// Sécurité obstacle en modes manuel et tracking (le mode aléatoire gère déjà
+		// ses obstacles dans sa machine à états) :
+		// consigne = avance + rotation  (avance = (G+D)/2, rotation = (G-D)/2)
+		// - obstacle devant (IR gauche ou droit) : on supprime l'avance
+		// - obstacle derrière (VL53)             : on supprime le recul
+		// La rotation est gardée : le robot peut pivoter pour se dégager.
+		if (mode == MODE_MANUEL || mode == MODE_TRACKING)
+		{
+			int avance   = (consigneG + consigneD) / 2;
+			int rotation = (consigneG - consigneD) / 2;
+			bool devant  = is_left_close(SEUIL_IR_OBSTACLE) || is_right_close(SEUIL_IR_OBSTACLE);
+			bool derriere = is_back_close(SEUIL_ARRIERE_MM);
+
+			if ((avance > 0 && devant) || (avance < 0 && derriere)) {
+				consigneG =  rotation;
+				consigneD = -rotation;
+			}
+		}
+
 		xQueueSend(qhG, &consigneG, 0);
 		xSemaphoreTake(xSemaphore, portMAX_DELAY);
 
@@ -355,7 +388,10 @@ static void task_MG( void *pvParameters )
 		int speed_target;
 		xQueueReceive(qhG, &speed_target, portMAX_DELAY);
 
-		motorLeft_SetDuty(pi_roue(speed_target, quadEncoder_GetSpeedL(), &uiL));
+		int vitesse = quadEncoder_GetSpeedL();
+		consigne_mesG = speed_target;   // pour la courbe de vitesse
+		vitesse_mesG  = vitesse;
+		motorLeft_SetDuty(pi_roue(speed_target, vitesse, &uiL));
 		xSemaphoreGive( xSemaphore );
 	}
 }
@@ -370,7 +406,9 @@ static void task_MD( void *pvParameters )
 		int speed_target;
 		xQueueReceive(qhD, &speed_target, portMAX_DELAY);
 
-		motorRight_SetDuty(pi_roue(speed_target, quadEncoder_GetSpeedR(), &uiR));
+		int vitesse = quadEncoder_GetSpeedR();
+		vitesse_mesD = vitesse;         // pour la courbe de vitesse
+		motorRight_SetDuty(pi_roue(speed_target, vitesse, &uiR));
 		xSemaphoreGive( xSemaphore );
 	}
 }
@@ -509,12 +547,16 @@ void command_move_callback(const void * msgin)
 {
   const std_msgs__msg__String * msg = (const std_msgs__msg__String *)msgin;
 
-  strcpy(command, (const char *)msg->data.data);
+  // copie bornée à la taille de command (et à la longueur réellement reçue)
+  size_t n = msg->data.size;
+  if (n >= sizeof(command)) n = sizeof(command) - 1;
+  memcpy(command, msg->data.data, n);
+  command[n] = '\0';
 
   printf("Received from HOST: %s\n\r", msg->data.data);
 }
 
-// Appelé quand l'IHM publie sur /pyqt_topic_mode (boutons manuel / aléatoire / tracking)
+// Appelé quand l'IHM publie sur /command/mode (boutons manuel / aléatoire / tracking)
 void mode_callback(const void * msgin)
 {
   const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
@@ -581,17 +623,25 @@ void microros_task(void *argument)
   rclc_publisher_init_default(&pub_ir1,  &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32), "/sensor/ir1");
   std_msgs__msg__Int32 vl53_msg, ir0_msg, ir1_msg;
 
+  // Courbe de vitesse en boucle fermée (geometry_msgs/Vector3) :
+  //   x = consigne roue gauche, y = vitesse mesurée gauche, z = vitesse mesurée droite
+  // Tracer : ros2 run rqt_plot rqt_plot /sensor/vitesse_roues/x /sensor/vitesse_roues/y /sensor/vitesse_roues/z
+  // ou host/tools/courbe_vitesse.py (enregistre + trace avec matplotlib)
+  rcl_publisher_t pub_vitesse;
+  rclc_publisher_init_default(&pub_vitesse, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Vector3), "/sensor/vitesse_roues");
+  geometry_msgs__msg__Vector3 vitesse_msg;
+
   // ---- Subscriber /command/move (std_msgs/String) -> command_move_callback ----
   // Ordres de déplacement envoyés depuis le PC (prévu pour le mode manuel)
   rcl_subscription_t sub_command_move;      // le subscriber
   std_msgs__msg__String command_move_msg;   // buffer où l'executor copie le message reçu
   rclc_subscription_init_default(&sub_command_move,&node,ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, String),"/command/move");
 
-  // ---- Subscriber /pyqt_topic_mode (std_msgs/Int32) -> mode_callback ----
+  // ---- Subscriber /command/mode (std_msgs/Int32) -> mode_callback ----
   // Mode choisi par les boutons de l'IHM : 1 manuel, 2 aléatoire, 3 tracking
   rcl_subscription_t sub_mode;              // le subscriber
   std_msgs__msg__Int32 mode_msg;            // buffer où l'executor copie le message reçu
-  rclc_subscription_init_default(&sub_mode, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32), "/pyqt_topic_mode");
+  rclc_subscription_init_default(&sub_mode, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32), "/command/mode");
 
   // ---- Subscriber /camera/barycentre_position (geometry_msgs/Point) -> cam_position_callback ----
   // Le node caméra (video.cpp) publie en best_effort -> le subscriber doit aussi être best_effort
@@ -624,6 +674,7 @@ void microros_task(void *argument)
   // et la réception (spin_some) est faite le plus souvent possible.
   const TickType_t PERIODE_PUB_CAPTEURS = pdMS_TO_TICKS(100);
   TickType_t derniere_pub = xTaskGetTickCount();
+  TickType_t derniere_courbe = xTaskGetTickCount();
 
   for(;;)
   {
@@ -641,6 +692,17 @@ void microros_task(void *argument)
 			  printf("Error publishing (line %d)\n\r", __LINE__);
 		  }
 	  }
+#if COURBE_VITESSE
+	  if ((xTaskGetTickCount() - derniere_courbe) >= pdMS_TO_TICKS(PERIODE_COURBE_MS))
+	  {
+		  derniere_courbe = xTaskGetTickCount();
+		  vitesse_msg.x = consigne_mesG;
+		  vitesse_msg.y = vitesse_mesG;
+		  vitesse_msg.z = vitesse_mesD;
+		  rcl_ret_t ret_courbe = rcl_publish(&pub_vitesse, &vitesse_msg, NULL);
+		  (void)ret_courbe;   // une valeur perdue sur la courbe n'est pas grave
+	  }
+#endif
     rclc_executor_spin_some(&executor, RCL_MS_TO_NS(1));
     osDelay(1);
   }

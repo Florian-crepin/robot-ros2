@@ -47,7 +47,6 @@ class ROS2Thread(QtCore.QThread):
     # Signaux vers le thread principal (IHM) : on ne touche jamais aux
     # widgets depuis ce thread
     image_received = QtCore.pyqtSignal(int, object)   # (id du flux, msg)
-    text_received = QtCore.pyqtSignal(str)
     vl53_received = QtCore.pyqtSignal(int)
     ir0_received = QtCore.pyqtSignal(int)
     ir1_received = QtCore.pyqtSignal(int)
@@ -59,8 +58,8 @@ class ROS2Thread(QtCore.QThread):
         self.node = rclpy.create_node('py_ihm_final_node')
 
         # Publishers
-        self.pub_send = self.node.create_publisher(String, 'pyqt_topic_send', 10)
-        self.pub_mode = self.node.create_publisher(Int32, 'pyqt_topic_mode', 10)
+        # Mode de fonctionnement : 1 manuel, 2 aléatoire, 3 tracking
+        self.pub_mode = self.node.create_publisher(Int32, '/command/mode', 10)
         # Commande de déplacement : le STM32 attend un std_msgs/String
         self.pub_move = self.node.create_publisher(String, '/command/move', 10)
         # Vitesse réglée par le curseur : le STM32 attend un std_msgs/Int32
@@ -75,11 +74,6 @@ class ROS2Thread(QtCore.QThread):
             depth=1
         )
         self.pub_cam_mode = self.node.create_publisher(Int32, '/camera/display_mode', qos_mode)
-
-        # Réception texte
-        self.node.create_subscription(
-            String, 'pyqt_topic_rec',
-            lambda msg: self.text_received.emit(msg.data), 10)
 
         # Capteurs publiés par le STM32 (std_msgs/Int32)
         self.node.create_subscription(
@@ -143,7 +137,6 @@ class MainWindow(QMainWindow):
 
         self.setMinimumSize(800, 800)
         self.setWindowTitle("ROS2 IHM")
-        self.i = 0
         self.pix_item = None
         self.bary_pos = (-1, -1)   # dernière position reçue du barycentre
 
@@ -177,14 +170,12 @@ class MainWindow(QMainWindow):
         choix_cam.addStretch()
 
         # --- Boutons de mode (colonne gauche) ---
-        self.btn_send = QPushButton("SEND ROS MESSAGE")
         self.btn_manuel = QPushButton("Mode manuel")
         self.btn_alea = QPushButton("Mode aléatoire")
         self.btn_tracking = QPushButton("Mode tracking")
-        for b in (self.btn_send, self.btn_manuel, self.btn_alea, self.btn_tracking):
+        for b in (self.btn_manuel, self.btn_alea, self.btn_tracking):
             b.setMinimumHeight(40)
 
-        self.btn_send.clicked.connect(self.onPushSend)
         self.btn_manuel.clicked.connect(lambda: self.onPushMode(1))
         self.btn_alea.clicked.connect(lambda: self.onPushMode(2))
         self.btn_tracking.clicked.connect(lambda: self.onPushMode(3))
@@ -204,7 +195,6 @@ class MainWindow(QMainWindow):
         self.slider_vitesse.valueChanged.connect(self.onVitesse)
 
         modes = QVBoxLayout()
-        modes.addWidget(self.btn_send)
         modes.addWidget(self.btn_manuel)
         modes.addWidget(self.btn_alea)
         modes.addWidget(self.btn_tracking)
@@ -270,8 +260,6 @@ class MainWindow(QMainWindow):
         # --- Lancer ROS2 dans un thread ---
         self.ros_thread = ROS2Thread()
         self.ros_thread.image_received.connect(self.img_callback)
-        self.ros_thread.text_received.connect(
-            lambda txt: print('I heard: "%s"' % txt))
         self.ros_thread.vl53_received.connect(
             lambda v: self.lbl_vl53.setText("VL53L0X : %d mm" % v))
         self.ros_thread.ir0_received.connect(
@@ -292,13 +280,6 @@ class MainWindow(QMainWindow):
         event.accept()
 
     ####################################################################
-    def onPushSend(self):
-        msg = String()
-        msg.data = 'Hello World: %d' % self.i
-        self.ros_thread.pub_send.publish(msg)
-        print('Publishing: "%s"' % msg.data)
-        self.i += 1
-
     def onPushMode(self, valeur):
         self.ros_thread.publish_int(self.ros_thread.pub_mode, valeur)
         print('Mode: "%d"' % valeur)
