@@ -39,7 +39,8 @@ xSemaphoreHandle xI2CMutex = NULL;   // bus I2C1 partagé entre le VL53 (task_De
 
 // Les queues qhG / qhD transportent une consigne de vitesse signée (int) :
 // positive = marche avant, négative = marche arrière, 0 = arrêt
-#define VITESSE_NOMINALE 500
+#define VITESSE_NOMINALE 500    // vitesse au démarrage, avant tout réglage depuis l'IHM
+#define VITESSE_MAX      1500   // borne de sécurité sur la vitesse reçue de l'IHM
 
 
 void SystemClock_Config(void);
@@ -50,6 +51,7 @@ void microros_task(void *argument);
 volatile uint16_t mes_vl53 = 0;        // VL53L0X en mm         -> publié sur /sensor/dist_back
 volatile int ir_dist[2] = {0, 0};      // capteurs IR, ADC brut -> publiés sur /sensor/ir0 et /sensor/ir1
 volatile int mode = 0;                 // mode reçu de l'IHM sur /pyqt_topic_mode
+volatile int vitesse_nominale = VITESSE_NOMINALE; // vitesse réglée par le curseur IHM sur /command/speed
 volatile int cam_x = -1;               // barycentre de l'objet rouge en pixels (-1 = rien détecté)
 volatile int cam_y = -1;               //   reçu sur /camera/barycentre_position
 char command[] = "";
@@ -129,26 +131,30 @@ static void task_Decision( void *pvParameters )
 		ir_dist[0] = tab_dist[0];  // copie pour la publication ROS
 		ir_dist[1] = tab_dist[1];
 
+		// vitesse courante réglée depuis l'IHM (copie locale : modifiée par la tâche micro-ROS)
+		// tous les modes s'en servent : avance, rotations, recherche de ligne...
+		int V = vitesse_nominale;
+
 		// machine à états : remplir consigneG / consigneD (négatif = marche arrière)
 		switch (mode)
 		{
 			case MODE_MANUEL:
 
 				if (strcmp( command, "avant") == 0) {
-					consigneG = VITESSE_NOMINALE;
-					consigneD = VITESSE_NOMINALE;
+					consigneG = V;
+					consigneD = V;
 				}
 				else if (strcmp( command, "arriere") == 0) {
-					consigneG = (-1)*VITESSE_NOMINALE;
-					consigneD = (-1)*VITESSE_NOMINALE;
+					consigneG = (-1)*V;
+					consigneD = (-1)*V;
 				}
 				else if (strcmp( command, "gauche") == 0) {
-					consigneG = ((-1)*VITESSE_NOMINALE)/2;
-					consigneD = VITESSE_NOMINALE/2;
+					consigneG = ((-1)*V)/2;
+					consigneD = V/2;
 				}
 				else if (strcmp( command, "droite") == 0) {
-					consigneG = VITESSE_NOMINALE/2;
-					consigneD = ((-1)*VITESSE_NOMINALE)/2;
+					consigneG = V/2;
+					consigneD = ((-1)*V)/2;
 				}
 				else if (strcmp( command, "stop") == 0) {
 					consigneG = 0;
@@ -237,20 +243,20 @@ static void task_Decision( void *pvParameters )
 
 				// consignes moteurs selon l'état
 				if (etat_alea == ALEA_AVANCE) {
-					consigneG = VITESSE_NOMINALE;
-					consigneD = VITESSE_NOMINALE;
+					consigneG = V;
+					consigneD = V;
 				}
 				else if (etat_alea == ALEA_PAUSE) {
 					consigneG = 0;
 					consigneD = 0;
 				}
 				else if (etat_alea == ALEA_RECULE) {
-					consigneG = (-1)*VITESSE_NOMINALE/2;
-					consigneD = (-1)*VITESSE_NOMINALE/2;
+					consigneG = (-1)*V/2;
+					consigneD = (-1)*V/2;
 				}
 				else { // ALEA_TOURNE : rotation sur place
-					consigneG =  sens_rotation*VITESSE_NOMINALE/2;
-					consigneD = -sens_rotation*VITESSE_NOMINALE/2;
+					consigneG =  sens_rotation*V/2;
+					consigneD = -sens_rotation*V/2;
 				}
 				break;
 			}
@@ -269,10 +275,10 @@ static void task_Decision( void *pvParameters )
 				// en dernier, pour la retrouver.
 				const int CENTRE_IMAGE      = 320 / 2;
 				const int ZONE_MORTE        = 5;                       // px : ligne considérée centrée
-				const int VITESSE_AVANCE    = VITESSE_NOMINALE / 2;    // avance en ligne droite (à régler)
-				const int VITESSE_AVANCE_MIN = VITESSE_NOMINALE / 10;  // avance minimale dans un virage serré
-				const int VITESSE_ROT_MAX   = VITESSE_NOMINALE / 2;    // consigne max de rotation
-				const int VITESSE_RECHERCHE = VITESSE_NOMINALE / 5;    // rotation quand la ligne est perdue
+				const int VITESSE_AVANCE    = V / 2;    // avance en ligne droite (à régler)
+				const int VITESSE_AVANCE_MIN = V / 10;  // avance minimale dans un virage serré
+				const int VITESSE_ROT_MAX   = V / 2;    // consigne max de rotation
+				const int VITESSE_RECHERCHE = V / 5;    // rotation quand la ligne est perdue
 				const int KP_NUM = 3, KP_DEN = 4;  // KP = 0.75 : 160 px -> 120 (baisser pour tourner moins vite)
 				const int KD = 4;                  // à régler : plus grand = freine plus tôt
 
@@ -515,6 +521,16 @@ void mode_callback(const void * msgin)
   mode = msg->data;  // lu par task_Decision
 }
 
+// Appelé quand l'IHM publie sur /command/speed (std_msgs/Int32) : curseur de vitesse
+void speed_callback(const void * msgin)
+{
+  const std_msgs__msg__Int32 * msg = (const std_msgs__msg__Int32 *)msgin;
+  int v = msg->data;
+  if (v < 0) v = 0;
+  if (v > VITESSE_MAX) v = VITESSE_MAX;
+  vitesse_nominale = v;   // lu par task_Decision
+}
+
 // Appelé quand la caméra publie sur /camera/barycentre_position (geometry_msgs/Point)
 // Position du barycentre en pixels, (-1, -1) si aucun objet rouge n'est détecté
 void cam_position_callback(const void * msgin)
@@ -583,12 +599,19 @@ void microros_task(void *argument)
   geometry_msgs__msg__Point cam_pos_msg;    // buffer où l'executor copie le message reçu
   rclc_subscription_init_best_effort(&sub_cam_pos, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(geometry_msgs, msg, Point), "/camera/barycentre_position");
 
+  // ---- Subscriber /command/speed (std_msgs/Int32) -> speed_callback ----
+  // Vitesse réglée par le curseur de l'IHM
+  rcl_subscription_t sub_speed;             // le subscriber
+  std_msgs__msg__Int32 speed_msg;           // buffer où l'executor copie le message reçu
+  rclc_subscription_init_default(&sub_speed, &node, ROSIDL_GET_MSG_TYPE_SUPPORT(std_msgs, msg, Int32), "/command/speed");
+
   // ---- Executor : appelle le bon callback quand un message arrive (dans rclc_executor_spin_some) ----
   rclc_executor_t executor;
-  rclc_executor_init(&executor, &support.context, 3, &allocator); // ! 'NUMBER OF HANDLES' = nombre de subscribers (+ timers)
+  rclc_executor_init(&executor, &support.context, 4, &allocator); // ! 'NUMBER OF HANDLES' = nombre de subscribers (+ timers)
   rclc_executor_add_subscription(&executor, &sub_command_move, &command_move_msg, &command_move_callback, ON_NEW_DATA);
   rclc_executor_add_subscription(&executor, &sub_mode, &mode_msg, &mode_callback, ON_NEW_DATA);
   rclc_executor_add_subscription(&executor, &sub_cam_pos, &cam_pos_msg, &cam_position_callback, ON_NEW_DATA);
+  rclc_executor_add_subscription(&executor, &sub_speed, &speed_msg, &speed_callback, ON_NEW_DATA);
 
   // Un String a besoin d'un buffer alloué pour recevoir le texte (un Int32 non)
   command_move_msg.data.data = (char * ) malloc(ARRAY_LEN * sizeof(char));

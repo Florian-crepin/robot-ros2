@@ -27,12 +27,17 @@ from PyQt5.QtGui import QColor, QPixmap, QImage
 from PyQt5.QtWidgets import (
     QApplication, QMainWindow, QWidget, QLabel, QPushButton, QRadioButton,
     QButtonGroup, QGraphicsScene, QGraphicsView, QGridLayout, QVBoxLayout,
-    QHBoxLayout
+    QHBoxLayout, QSlider
 )
 
 # Identifiants des deux flux vidéo
 CAM_CLASSIQUE = 0
 CAM_BARYCENTRE = 1
+
+# Curseur de vitesse (consigne envoyée au STM32 sur /command/speed)
+VITESSE_MIN = 0
+VITESSE_MAX = 1500       # même borne que VITESSE_MAX dans main.c du STM32
+VITESSE_DEFAUT = 500     # même valeur que VITESSE_NOMINALE dans main.c
 
 
 ########################################################################
@@ -58,6 +63,8 @@ class ROS2Thread(QtCore.QThread):
         self.pub_mode = self.node.create_publisher(Int32, 'pyqt_topic_mode', 10)
         # Commande de déplacement : le STM32 attend un std_msgs/String
         self.pub_move = self.node.create_publisher(String, '/command/move', 10)
+        # Vitesse réglée par le curseur : le STM32 attend un std_msgs/Int32
+        self.pub_speed = self.node.create_publisher(Int32, '/command/speed', 10)
 
         # Choix du flux caméra envoyé à tsi : reliable + transient_local
         # --> tsi reçoit le dernier mode même s'il est lancé APRÈS l'IHM
@@ -182,11 +189,27 @@ class MainWindow(QMainWindow):
         self.btn_alea.clicked.connect(lambda: self.onPushMode(2))
         self.btn_tracking.clicked.connect(lambda: self.onPushMode(3))
 
+        # --- Curseur de vitesse (sous les modes) ---
+        # setTracking(False) : la vitesse n'est envoyée qu'au relâchement du
+        # curseur (pas des dizaines de messages pendant qu'on le fait glisser)
+        self.lbl_vitesse = QLabel("Vitesse : %d" % VITESSE_DEFAUT)
+        self.slider_vitesse = QSlider(Qt.Horizontal)
+        self.slider_vitesse.setRange(VITESSE_MIN, VITESSE_MAX)
+        self.slider_vitesse.setSingleStep(50)
+        self.slider_vitesse.setPageStep(100)
+        self.slider_vitesse.setValue(VITESSE_DEFAUT)
+        self.slider_vitesse.setTracking(False)
+        self.slider_vitesse.sliderMoved.connect(
+            lambda v: self.lbl_vitesse.setText("Vitesse : %d" % v))
+        self.slider_vitesse.valueChanged.connect(self.onVitesse)
+
         modes = QVBoxLayout()
         modes.addWidget(self.btn_send)
         modes.addWidget(self.btn_manuel)
         modes.addWidget(self.btn_alea)
         modes.addWidget(self.btn_tracking)
+        modes.addWidget(self.lbl_vitesse)
+        modes.addWidget(self.slider_vitesse)
         modes.addStretch()
 
         # --- Flèches de direction + STOP au centre (colonne centrale) ---
@@ -260,6 +283,8 @@ class MainWindow(QMainWindow):
 
         # Mode caméra initial envoyé à tsi (caméra classique)
         self.ros_thread.publish_int(self.ros_thread.pub_cam_mode, self.cam_active)
+        # Vitesse initiale envoyée au STM32
+        self.ros_thread.publish_int(self.ros_thread.pub_speed, VITESSE_DEFAUT)
 
     def closeEvent(self, event):
         if self.ros_thread.isRunning():
@@ -283,6 +308,11 @@ class MainWindow(QMainWindow):
         msg.data = direction
         self.ros_thread.pub_move.publish(msg)
         print('Move: "%s"' % direction)
+
+    def onVitesse(self, valeur):
+        self.lbl_vitesse.setText("Vitesse : %d" % valeur)
+        self.ros_thread.publish_int(self.ros_thread.pub_speed, valeur)
+        print('Vitesse : %d' % valeur)
 
     def onChoixCamera(self, cam_id):
         # Changement de flux : on affiche tout de suite la dernière image
