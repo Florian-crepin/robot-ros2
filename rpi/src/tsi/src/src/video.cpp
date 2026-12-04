@@ -29,6 +29,11 @@ void Sharpen(Mat);
 #define CAM_CLASSIQUE  0
 #define CAM_BARYCENTRE 1
 
+// Fenêtres imshow sur la Raspberry : 0 = désactivées (beaucoup moins de retard,
+// surtout via ssh -X), 1 = activées pour déboguer la détection.
+// Les images restent visibles sur l'IHM du PC dans les deux cas.
+#define AFFICHAGE_LOCAL 0
+
 Point objectPos = Point(-1, -1);
 
 // Mode courant, modifié par le callback de camera/display_mode
@@ -115,6 +120,9 @@ int DisplayVideo()
 
     capture.set(CAP_PROP_FRAME_WIDTH, 320);
     capture.set(CAP_PROP_FRAME_HEIGHT, 240);
+    // Une seule image en file : read() rend la plus récente, pas une image
+    // vieille de plusieurs périodes (le buffer V4L2 par défaut en garde ~4)
+    capture.set(CAP_PROP_BUFFERSIZE, 1);
 
     while (rclcpp::ok())
     {
@@ -129,7 +137,9 @@ int DisplayVideo()
             break;
         }
 
+#if AFFICHAGE_LOCAL
         imshow("capture", frame);
+#endif
 
         // Copie de l'image brute AVANT que RedDetect dessine dedans
         if (display_mode == CAM_CLASSIQUE)
@@ -137,10 +147,11 @@ int DisplayVideo()
             frame_src = frame.clone();
         }
 
-        // La détection tourne toujours : la position sert au tracking
+        // La détection tourne toujours : la position sert au tracking.
+        // Elle est publiée tout de suite, avant l'image (plus lourde) et l'affichage.
         RedDetect(frame);                       // dessine le barycentre DANS frame
-        //Sharpen(frame);
         SendBarycentre(objectPos);
+        //Sharpen(frame);
 
         // Publication du flux choisi par l'IHM
         if (display_mode == CAM_CLASSIQUE)
@@ -152,8 +163,10 @@ int DisplayVideo()
             SendImage(pub_bary, frame);
         }
 
-        int c = waitKey(10);
+#if AFFICHAGE_LOCAL
+        int c = waitKey(1);
         if ((char)c == 'c') { break; }
+#endif
     }
 
     return 0;
@@ -166,7 +179,9 @@ void RedDetect(Mat &frame)
 
     // CONVERSION BGR --> HSV
     cvtColor(frame, frame_hsv, COLOR_BGR2HSV);
+#if AFFICHAGE_LOCAL
     imshow("Capture - hsv", frame_hsv);
+#endif
 
     // DETECTION DU ROUGE : la teinte du rouge est à cheval sur 0 et 179,
     // il faut donc deux plages, combinées avec un OU.
@@ -175,7 +190,9 @@ void RedDetect(Mat &frame)
     inRange(frame_hsv, Scalar(160, 100, 100), Scalar(179, 255, 255), mask_haut);
     bitwise_or(mask_bas, mask_haut, frame_gray);
 
+#if AFFICHAGE_LOCAL
     imshow("Capture - N&B", frame_gray);
+#endif
 
     // RECHERCHE DU BARYCENTRE
     long sommeX = 0, sommeY = 0;
@@ -212,7 +229,9 @@ void RedDetect(Mat &frame)
         objectPos = Point(-1, -1);
     }
 
+#if AFFICHAGE_LOCAL
     imshow("Capture - Red Detection", frame);
+#endif
 }
 
 //====================================================================

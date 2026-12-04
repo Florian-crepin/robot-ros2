@@ -227,7 +227,69 @@ static void task_Decision( void *pvParameters )
 				break;
 			}
 			case MODE_TRACKING:
+			{
+				// Correcteur PD sur la position horizontale du barycentre :
+				// erreur = cam_x - centre de l'image (320 px de large -> centre = 160).
+				// erreur > 0 : objet à droite -> tourne à droite (G avant, D arrière)
+				// erreur < 0 : objet à gauche -> tourne à gauche
+				//
+				// cam_x n'est rafraîchi qu'à chaque image caméra (pas toutes les 5 ms) et
+				// arrive avec du retard ; les roues mettent aussi du temps à suivre la consigne.
+				// Avec un P seul, le robot arrive au centre encore lancé et dépasse.
+				// Le terme D (variation de l'erreur entre 2 images) freine la rotation
+				// quand l'objet revient vite vers le centre : on anticipe le retard.
+				const int CENTRE_IMAGE    = 320 / 2;
+				const int ZONE_MORTE      = 10;                     // px : objet considéré centré
+				const int VITESSE_ROT_MAX = VITESSE_NOMINALE / 2;   // consigne max de rotation
+				const int VITESSE_ROT_MIN = 60;    // en dessous les roues ne décollent pas (à régler)
+				const int KP_NUM = 3, KP_DEN = 4;  // KP = 0.75 : 160 px -> 120 (baisser pour tourner moins vite)
+				const int KD = 4;                  // à régler : plus grand = freine plus tôt
+
+				static int erreur_prec = 0;   // erreur de l'image précédente
+				static int derivee     = 0;   // variation de l'erreur entre 2 images (px/image)
+				static int x_prec      = -1;
+
+				int x = cam_x;   // copie locale (modifiée par la tâche micro-ROS)
+
+				if (x < 0) {
+					// aucun objet rouge détecté : on s'arrête
+					consigneG = 0;
+					consigneD = 0;
+					derivee = 0;
+					x_prec = -1;
+				}
+				else {
+					int erreur = x - CENTRE_IMAGE;   // -160 .. +160
+
+					// dérivée calculée seulement quand une nouvelle mesure arrive
+					if (x != x_prec) {
+						derivee = (x_prec < 0) ? 0 : (erreur - erreur_prec);
+						erreur_prec = erreur;
+						x_prec = x;
+					}
+
+					int rotation;
+					if (erreur > -ZONE_MORTE && erreur < ZONE_MORTE) {
+						rotation = 0;
+					}
+					else {
+						rotation = (erreur * KP_NUM) / KP_DEN + KD * derivee;
+
+						// le D peut freiner jusqu'à l'arrêt, mais pas faire tourner dans l'autre sens
+						if ((erreur > 0 && rotation < 0) || (erreur < 0 && rotation > 0)) rotation = 0;
+
+						// vitesse minimale pour vaincre les frottements (sinon mou près du centre)
+						if (rotation > 0 && rotation <  VITESSE_ROT_MIN) rotation =  VITESSE_ROT_MIN;
+						if (rotation < 0 && rotation > -VITESSE_ROT_MIN) rotation = -VITESSE_ROT_MIN;
+					}
+					if (rotation >  VITESSE_ROT_MAX) rotation =  VITESSE_ROT_MAX;
+					if (rotation < -VITESSE_ROT_MAX) rotation = -VITESSE_ROT_MAX;
+
+					consigneG =  rotation;
+					consigneD = -rotation;
+				}
 				break;
+			}
 			default: // MODE_AUCUN
 				break;
 		}
