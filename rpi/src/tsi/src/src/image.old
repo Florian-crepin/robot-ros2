@@ -1,0 +1,330 @@
+/*
+ * image.cpp
+ *
+ *  Created on: 7 janv. 2021
+ *      Author: kerhoas
+ */
+
+#include "image.hpp"
+
+
+#define AT_METHODE 1
+#define MAT_ITERATOR 2
+#define C_POINTER 3
+
+#define ALGO  AT_METHODE
+
+
+using namespace cv;
+using namespace std;
+
+Mat& ScanImageAndReduceC(Mat&, const uchar*);
+Mat& ScanImageAndReduceIterator(Mat&, const uchar* );
+Mat& ScanImageAndReduceAtMethod(Mat&, const uchar* const);
+
+//=====================================================================
+//				CONVERSION EN NEGATIF
+// R <- 255-R
+// V <- 255-V
+// B <- 255-B
+//=====================================================================
+void Negative(Mat &image)
+{
+
+
+	if (image.channels() == 1) // gray-level image
+				{
+						for( int i = 0; i < image.rows; ++i)
+							   for( int j = 0; j < image.cols; ++j )
+							   {
+								   image.at<uchar>(i,j) = 255 -image.at<uchar>(i,j) ;
+							   }
+				}
+	else if (image.channels() == 3) // color image
+				{
+					   for( int i = 0; i < image.rows; ++i)
+							  for( int j = 0; j < image.cols; ++j )
+								  {
+									 image.at<Vec3b>(i,j)[0] = 255-image.at<Vec3b>(i,j)[0];
+									 image.at<Vec3b>(i,j)[1] = 255-image.at<Vec3b>(i,j)[1];
+									 image.at<Vec3b>(i,j)[2] = 255-image.at<Vec3b>(i,j)[2];
+								  }
+				}
+
+
+}
+
+
+
+
+
+
+
+//=====================================================================
+//				SALT ALGORITHM
+//=====================================================================
+void Salt(Mat &image, int n)
+{
+
+
+
+}
+
+/**************************************************************
+					ReduceImage
+			1 - at Method
+			2 - Mat Iterator
+			3 - C pointer
+			4 - Look Up Table (LUT)
+
+**************************************************************/
+int ReduceImage( Mat &I, int divideWith )
+{
+	Mat J;
+    uchar table[256];
+    for (int i = 0; i < 256; ++i)
+       table[i] = (uchar)(divideWith * (i/divideWith));
+
+    const int times = 100;
+    double t;
+
+//----------------------------------------------------------------
+    t = (double)getTickCount();
+
+    for (int i = 0; i < times; ++i)
+    {
+        cv::Mat clone_i = I.clone();
+        J = ScanImageAndReduceAtMethod(clone_i, table);
+    }
+
+    t = 1000*((double)getTickCount() - t)/getTickFrequency();
+    t /= times;
+
+    cout << "Time of reducing with the at Method (averaged for "
+        << times << " runs): " << t << " milliseconds."<< endl;
+//----------------------------------------------------------------
+    t = (double)getTickCount();
+
+    for (int i = 0; i < times; ++i)
+    {
+        cv::Mat clone_i = I.clone();
+        J = ScanImageAndReduceIterator(clone_i, table);
+    }
+
+    t = 1000*((double)getTickCount() - t)/getTickFrequency();
+    t /= times;
+
+    cout << "Time of reducing with the iterator (averaged for "
+            << times << " runs): " << t << " milliseconds."<< endl;
+//----------------------------------------------------------------
+    t = (double)getTickCount();
+
+    for (int i = 0; i < times; ++i)
+    {
+        cv::Mat clone_i = I.clone();
+        J = ScanImageAndReduceC(clone_i, table);
+    }
+
+    t = 1000*((double)getTickCount() - t)/getTickFrequency();
+    t /= times;
+
+    cout << "Time of reducing with the C operator [] (averaged for "
+         << times << " runs): " << t << " milliseconds."<< endl;
+
+//----------------------------------------------------------------
+
+    Mat lookUpTable(1, 256, CV_8U);
+    uchar* p = lookUpTable.data;
+    for( int i = 0; i < 256; ++i)
+        p[i] = table[i];
+
+    t = (double)getTickCount();
+
+    for (int i = 0; i < times; ++i)
+        LUT(I, lookUpTable, J);  // Fonction de la bibliothèque opencv optimisée
+
+    t = 1000*((double)getTickCount() - t)/getTickFrequency();
+    t /= times;
+
+    cout << "Time of reducing with the LUT function (averaged for "
+        << times << " runs): " << t << " milliseconds."<< endl;
+    //----------------------------------------------------------------
+
+    namedWindow( "Display window", WINDOW_AUTOSIZE ); // Create a window for display.
+    imshow( "Display window", J);                // Show our image inside it.
+
+    waitKey(0); // Wait forever for a keystroke in the window
+
+
+    return 0;
+}
+
+/***************************************************************************
+ 			ScanImageAndReduceAtMethod
+La plus lente pour parcourir tous les pixels d'une image
+Méthode at destinée à l'accès aléatoire à certains pixel (Random Access)
+****************************************************************************/
+Mat& ScanImageAndReduceAtMethod(Mat& I, const uchar* const table)
+{
+    // accept only char type matrices
+    CV_Assert(I.depth() != sizeof(uchar));
+    const int channels = I.channels();
+    switch(channels)
+       {
+       case 1:
+           {
+               for( int i = 0; i < I.rows; ++i)
+                   for( int j = 0; j < I.cols; ++j )
+                       I.at<uchar>(i,j) = table[I.at<uchar>(i,j)];
+               break;
+           }
+       case 3:
+           {
+
+        	   for( int i = 0; i < I.rows; ++i)
+        	      for( int j = 0; j < I.cols; ++j )
+        	      	  {
+        	             I.at<Vec3b>(i,j)[0] = table[I.at<Vec3b>(i,j)[0]];
+        	             I.at<Vec3b>(i,j)[1] = table[I.at<Vec3b>(i,j)[1]];
+        	             I.at<Vec3b>(i,j)[2] = table[I.at<Vec3b>(i,j)[2]];
+        	      	  }
+
+           }
+
+           break;
+       }
+
+
+           return I;
+ }
+/**************************************************************
+					ScanImageAndReduceIterator
+iterator (safe) method
+**************************************************************/
+Mat& ScanImageAndReduceIterator(Mat& I, const uchar* const table)
+{
+    // accept only char type matrices
+    CV_Assert(I.depth() != sizeof(uchar));
+
+    const int channels = I.channels();
+    switch(channels)
+    {
+    case 1:
+        {
+            MatIterator_<uchar> it, end;
+            for( it = I.begin<uchar>(), end = I.end<uchar>(); it != end; ++it)
+                *it = table[*it];
+            break;
+        }
+    case 3:
+        {
+            MatIterator_<Vec3b> it, end;										// Matiterator pour récupérer l'adresse de chaque pixel
+            for( it = I.begin<Vec3b>(), end = I.end<Vec3b>(); it != end; ++it) // On parcourt l'ensemble des pixels
+            {
+                (*it)[0] = table[(*it)[0]];     // Pour un pixel couleur --> 3 composantes
+                (*it)[1] = table[(*it)[1]];
+                (*it)[2] = table[(*it)[2]];
+            }
+            break;
+        }
+    }
+
+    return I;
+}
+
+
+/**************************************************************
+					ScanImageAndReduceC
+C style operator[] (pointer) access
+**************************************************************/
+Mat& ScanImageAndReduceC(Mat& I, const uchar* const table)
+{
+    // accept only char type matrices
+    CV_Assert(I.depth() != sizeof(uchar));
+
+    int channels = I.channels();
+
+    int nRows = I.rows;
+    int nCols = I.cols * channels;
+
+    int i,j;
+    uchar* p;
+    for( i = 0; i < nRows; ++i)
+    {
+        p = I.ptr<uchar>(i);			// On récupère l'adresse du premier élément de la ième ligne
+        for ( j = 0; j < nCols; ++j)
+        {
+            p[j] = table[p[j]];			// On se promène sur chaque ligne (chaque composante de chaque pixel)
+        }
+    }
+    return I;
+}
+
+/**************************************************************
+					ImageProcess
+			algo 0 --> Image Entree --> Sortie
+			algo 1 --> Salt()
+			algo 2 --> ReduceImage()
+
+**************************************************************/
+int	ImageProcess(int argc, char** argv)
+{
+	  Mat I, J;
+
+
+		if( argc < 4)
+			{
+				  cout << "!!! No Image Data !!!" << endl;
+				  return -1;
+			}
+
+	    if( argc == 6 && !strcmp(argv[5],"G") )
+	        I = imread(argv[2], IMREAD_GRAYSCALE);
+	    else
+	        I = imread(argv[2], IMREAD_COLOR);
+
+
+	    if(!I.data)
+			{
+				cout << "!!! No Image Data !!!" << endl;
+				return -1;
+
+			}
+
+	    int algo  = 0; // convert our input string to number - C++ style
+	        stringstream s1;
+	        s1 << argv[3];
+	        s1 >> algo;
+
+	    int arg_num  = 0; // convert our input string to number - C++ style
+	    	stringstream s2;
+	        s2 << argv[4];
+	        s2 >> arg_num;
+
+
+	    switch(algo)
+	    {
+	    case 0 :
+	    		namedWindow( "Display Image", WINDOW_AUTOSIZE );
+	    		imshow( "Display Image", I);
+	    		waitKey(0);
+	    		break;
+
+	    case 1 :  Negative(I);
+				namedWindow( "Negative", WINDOW_AUTOSIZE );
+				imshow( "Negative", I );
+				waitKey(0);
+				break;
+
+	    case 2 : ReduceImage( I,arg_num);
+	    		break;
+
+	    default : cout << "!!! Invalid algorithm number !!!" << endl;
+
+	    		break;
+	    }
+	    return 0;
+}
+
+
+

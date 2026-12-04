@@ -1,0 +1,23 @@
+# --- ROS 2 / colcon (généré par colcon build) ---
+build/
+install/
+log/
+__pycache__/
+*.pyc
+
+# --- STM32CubeIDE / Eclipse (généré à la compilation / propre à chaque PC) ---
+Debug/
+Release/
+.metadata/
+*.o
+*.d
+*.su
+*.elf
+*.map
+*.list
+
+# --- Divers ---
+*.zip
+*.bak
+*~
+.vscode/

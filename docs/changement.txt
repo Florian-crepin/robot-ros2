@@ -1,0 +1,41 @@
+STM32 : main.c (483 → 373 lignes)
+1. Nettoyage
+J'ai retiré tout ce qui ne s'exécutait pas en EX2 : les blocs EX1 (task_A, task_B) et EX3 (task_E, task_F), les #define EX1/EX2/EX3 et SYNCHRO_EX, et tous les #if/#elif/#endif.
+J'ai retiré le bloc FIND_MOTOR_INIT_POS, qui valait 0 et ne s'exécutait donc jamais.
+La logique EX2 est la même qu'au départ : mêmes tâches, mêmes priorités, même correcteur PI.
+L'original est sauvegardé ici : /tmp/claude-1000/-home-florian-Documents-enib-S7/173188dc-b215-4b88-a7da-68003e553690/scratchpad/main.c.bak. Ce dossier peut être vidé au redémarrage : copiez le fichier ailleurs si vous voulez le garder.
+2. Files moteur
+Elles transportent maintenant une vitesse signée (int) : positive pour avancer, négative pour reculer, 0 pour l'arrêt. La consigne par défaut est VITESSE_NOMINALE (500).
+Bug corrigé : les files étaient créées avec la taille de struct AMessage (8 octets), alors que les tâches envoyaient et recevaient des int (4 octets). xQueueReceive écrasait donc la pile. Elles sont maintenant créées avec sizeof(int).
+3. Corrections des warnings
+printf("%s", msg->data) devient msg->data.data : avant, le message reçu s'affichait mal, voire faisait planter.
+( signed portCHAR * ) devient ( const portCHAR * ) dans les xTaskCreate.
+Les retours de rcl_init_options_init et rcl_init_options_set_domain_id sont vérifiés.
+sprintf est devenu snprintf pour ne pas dépasser le buffer.
+node_ops est gardé à votre demande, avec un commentaire. C'est le seul warning qui reste.
+4. Capteurs et machine à états
+task_Decision lit le VL53L0X et les 2 capteurs IR (captDistIR_Get) à chaque tour.
+Variables globales volatile partagées entre les tâches : mes_vl53, ir_dist[2], mode.
+Squelette switch (mode) avec MODE_AUCUN (0), MODE_MANUEL (1), MODE_ALEATOIRE (2), MODE_TRACKING (3). Les cases sont vides : le robot avance toujours à 500 en attendant que vous les remplissiez.
+5. ROS 2 (micro-ROS)
+Sens	Topic	Type	Contenu
+Publié	/sensor/dist_back	Int32	VL53L0X en mm (c'était un String)
+Publié	/sensor/ir0, /sensor/ir1	Int32	IR, valeur ADC brute
+Reçu	/pyqt_topic_mode	Int32	mode, rangé dans mode par mode_callback
+Reçu	/command/move	String	affiché sur UART2 par command_move_callback
+La publication écrit dans un message dédié, plus dans le buffer du subscriber.
+Le nombre de handles de l'executor passe à 2.
+Renommages : subscription_callback → command_move_callback, subscriber → sub_command_move, str_msg → command_move_msg.
+Chaque subscriber et l'executor ont maintenant un bloc de commentaires.
+IHM : py_ihm.py
+Bug corrigé : l'IHM s'abonnait en String au topic pyqt_topic_mode, sur lequel elle publie en Int32. J'ai supprimé cet abonnement.
+J'ai ajouté 3 labels (VL53L0X, IR0, IR1), mis à jour par des abonnements Int32 aux topics du robot.
+À faire de votre côté
+Remplir la machine à états dans le switch (mode), avec des seuils réglés sur des mesures réelles.
+Vérifier la marche arrière : avec une consigne négative, la vitesse lue par l'encodeur doit devenir négative.
+Agrandir la pile de task_Decision (de 128 à 256 ou 512) si vous y mettez un printf, et n'afficher qu'un tour sur plusieurs.
+Pour lancer :
+d'abord l'agent : ros2 run micro_ros_agent micro_ros_agent serial --dev <port UART1>, puis réinitialiser le robot ;
+ensuite l'IHM : ROS_DOMAIN_ID=12, colcon build, puis ros2 run py_ihm ihm_ros2.
+ROS 2 n'est pas installé sur cette machine : il faudra le faire tourner ailleurs ou l'installer.
+Modifier l'IHM dans src/, pas dans build/ : colcon build écrase ce dossier.
